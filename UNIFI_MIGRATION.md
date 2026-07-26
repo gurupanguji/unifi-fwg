@@ -6,6 +6,44 @@ The controller remains at `172.16.1.2`. MongoDB uses `172.16.1.3` on a Docker br
 
 The initial controller image is pinned to UniFi `10.0.162` to match the supplied backup. MongoDB is pinned to `4.4`. LinuxServer documents that MongoDB versions newer than 4.4 require AVX on x86-64, while UniFi Network Application 8.1+ supports MongoDB 3.6 through 7.0.
 
+## Get the repository
+
+SSH into the Firewalla as the `pi` user. Clone the repository into `/home/pi/unifi-fwg`:
+
+```bash
+cd /home/pi
+git clone https://github.com/gurupanguji/unifi-fwg.git
+cd /home/pi/unifi-fwg
+```
+
+If the repository already exists, update it instead:
+
+```bash
+cd /home/pi/unifi-fwg
+git pull --ff-only origin main
+```
+
+Confirm that you are in the correct directory and that the required files are present:
+
+```bash
+pwd
+ls -l unifi_docker_install.sh docker-compose.yaml init-mongo.sh UNIFI_MIGRATION.md
+```
+
+The `pwd` command must output:
+
+```text
+/home/pi/unifi-fwg
+```
+
+Run the installer from `/home/pi/unifi-fwg`. This allows it to use the local `docker-compose.yaml` and `init-mongo.sh` files that match the installer.
+
+The `.unf` backup is not stored in GitHub. Copy it separately if needed, for example from your Mac or another computer:
+
+```bash
+scp network_backup_26.07.2026_14-51_v10.0.162.unf pi@FIREWALLA_IP:/home/pi/unifi-fwg/
+```
+
 ## Before migrating
 
 1. Confirm the full backup exists:
