@@ -4,7 +4,7 @@ This procedure migrates the Firewalla Gold+ UniFi deployment to an authenticated
 
 The controller remains at `172.16.1.2`. MongoDB uses `172.16.1.3` on a Docker bridge network routed by Firewalla. The Firewalla LAN can remain `10.10.0.0/24`.
 
-The initial controller image is pinned to UniFi `10.0.162` to match the supplied backup. MongoDB is pinned to `4.4`. LinuxServer documents that MongoDB versions newer than 4.4 require AVX on x86-64, while UniFi Network Application 8.1+ supports MongoDB 3.6 through 7.0.
+The controller image is pinned to the verified UniFi `10.4.57` release. The supplied backup was created on UniFi `10.0.162` and was successfully restored before upgrading. MongoDB is pinned to `4.4`. LinuxServer documents that MongoDB versions newer than 4.4 require AVX on x86-64, while UniFi Network Application 8.1+ supports MongoDB 3.6 through 7.0.
 
 ## Get the repository
 

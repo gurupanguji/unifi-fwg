@@ -129,7 +129,7 @@ install_compose_files() {
     sudo chown pi:pi "$runtime_dir/docker-compose.yaml" "$runtime_dir/init-mongo.sh"
     sudo chmod 640 "$runtime_dir/docker-compose.yaml" "$runtime_dir/init-mongo.sh"
     grep -Eq 'image: docker\.io/mongo:4\.4([[:space:]]|$)' "$runtime_dir/docker-compose.yaml" || die "the downloaded Compose file is not the Gold+ compatible MongoDB 4.4 configuration."
-    grep -Eq 'image: lscr\.io/linuxserver/unifi-network-application:version-10\.0\.162([[:space:]]|$)' "$runtime_dir/docker-compose.yaml" || die "the downloaded Compose file is not pinned to the backup-compatible controller image."
+    grep -Eq 'image: lscr\.io/linuxserver/unifi-network-application:version-10\.4\.57([[:space:]]|$)' "$runtime_dir/docker-compose.yaml" || die "the downloaded Compose file is not pinned to the verified controller image."
 }
 
 start_new_project() {

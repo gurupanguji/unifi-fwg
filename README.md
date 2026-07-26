@@ -4,9 +4,9 @@ This project installs the LinuxServer UniFi Network Application with a separate 
 
 The controller is assigned `172.16.1.2` and MongoDB is assigned `172.16.1.3` on a Docker bridge network. Firewalla routes `172.16.1.0/24` through that Docker bridge. The Firewalla LAN may use a different subnet, such as `10.10.0.0/24`.
 
-The controller manages UniFi devices, but it is not the Firewalla routing dataplane. Existing routing and firewall forwarding should continue while the controller is stopped. Management, adoption, statistics, and controller-based changes will be unavailable until the new controller is restored. The initial Compose file pins the controller image to `version-10.0.162` to match the supplied backup.
+The controller manages UniFi devices, but it is not the Firewalla routing dataplane. Existing routing and firewall forwarding should continue while the controller is stopped. Management, adoption, statistics, and controller-based changes will be unavailable until the new controller is restored. The Compose file pins the controller image to the verified `version-10.4.57` release. The supplied backup was created on `10.0.162` and was successfully restored before this upgrade.
 
-The Compose file uses MongoDB `4.4`, not MongoDB `7.0`. LinuxServer documents that MongoDB versions newer than 4.4 require AVX on x86-64; the Firewalla Gold Plus uses J4125-class hardware without AVX. LinuxServer also documents that UniFi Network Application 8.1+ supports MongoDB 3.6 through 7.0, so MongoDB 4.4 is within the supported range for the pinned UniFi 10.0.162 controller. Do not change the MongoDB tag without confirming CPU instruction support and UniFi compatibility.
+The Compose file uses MongoDB `4.4`, not MongoDB `7.0`. LinuxServer documents that MongoDB versions newer than 4.4 require AVX on x86-64; the Firewalla Gold Plus uses J4125-class hardware without AVX. LinuxServer also documents that UniFi Network Application 8.1+ supports MongoDB 3.6 through 7.0, so MongoDB 4.4 is within the supported range for the pinned UniFi 10.4.57 controller. Do not change the MongoDB tag without confirming CPU instruction support and UniFi compatibility.
 
 ## Before migrating
 
@@ -91,7 +91,7 @@ Before removing the old container, verify all of these items:
 7. Client traffic, DHCP, DNS, and Internet access still work through Firewalla.
 8. The controller remains available after a Firewalla reboot if you choose to test one.
 
-The initial image is pinned to LinuxServer’s `version-10.0.162` tag to match the supplied backup. Do not upgrade the controller immediately before verifying the restore. After the restore is confirmed, update deliberately and keep a new backup before each upgrade.
+The image is pinned to LinuxServer’s `version-10.4.57` tag. Keep the controller pinned to an explicit version and create a fresh backup before each upgrade. The supplied `10.0.162` backup was restored and then upgraded to `10.4.57` successfully.
 
 ## Removing the old container after verification
 
