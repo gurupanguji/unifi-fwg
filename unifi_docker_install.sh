@@ -15,7 +15,6 @@ new_database="/data/unifi-db"
 controller_ip="172.16.1.2"
 database_ip="172.16.1.3"
 network_cidr="172.16.1.0/24"
-gateway_ip="172.16.1.1"
 
 remove_old=false
 if [[ "${1:-}" == "--remove-old" ]]; then
@@ -53,14 +52,11 @@ stop_old_container() {
     fi
 }
 
-detach_legacy_network() {
+prepare_legacy_network() {
     if ! docker_cmd network inspect "$legacy_network" >/dev/null 2>&1; then
         return 0
     fi
 
-    local network_id
-    network_id=$(docker_cmd network inspect -f '{{.Id}}' "$legacy_network")
-    local bridge_name="br-${network_id:0:12}"
     local attached
     attached=$(docker_cmd network inspect -f '{{range .Containers}}{{.Name}} {{end}}' "$legacy_network" | xargs)
     if [[ -n "$attached" && "$attached" != "$old_container" ]]; then
@@ -70,20 +66,11 @@ detach_legacy_network() {
     if container_exists "$old_container"; then
         docker_cmd network disconnect -f "$legacy_network" "$old_container" >/dev/null 2>&1 || true
     fi
-    if ! docker_cmd network rm "$legacy_network" >/dev/null; then
-        docker_cmd network connect --ip "$controller_ip" "$legacy_network" "$old_container" >/dev/null 2>&1 || true
-        die "could not remove ${legacy_network}; the old container was left retained."
-    fi
-
-    sudo ip route del "$network_cidr" dev "$bridge_name" table lan_routable >/dev/null 2>&1 || true
-    sudo ip route del "$network_cidr" dev "$bridge_name" table wan_routable >/dev/null 2>&1 || true
-    echo "Detached the old ${legacy_network} network so Docker can create the macvlan network."
+    echo "Detached the old ${legacy_network} network endpoint while retaining the network for the new bridge deployment."
     echo "The old ${old_container} container remains retained for rollback."
 }
 
 validate_host() {
-    ip link show br0 >/dev/null 2>&1 || die "br0 does not exist; refusing to configure macvlan."
-    ip -4 addr show br0 | grep -Eq "inet ${gateway_ip}/" || die "br0 does not have ${gateway_ip}; refusing to use ${network_cidr}."
     id pi >/dev/null 2>&1 || die "the Firewalla pi user was not found."
 }
 
@@ -152,14 +139,23 @@ start_new_project() {
 
     local attempt
     for attempt in $(seq 1 60); do
-        if container_running "$database_container" && container_running "$new_controller"; then
-            echo "Both new containers are running."
+        if container_running "$database_container" && container_running "$new_controller" && [[ "$(docker_cmd inspect -f '{{.State.Health.Status}}' "$database_container" 2>/dev/null || true)" == "healthy" ]]; then
+            echo "Both new containers are running and MongoDB is healthy."
             return 0
         fi
         sleep 2
     done
     docker_cmd ps -a --filter "name=^/${database_container}$" --filter "name=^/${new_controller}$"
     die "the new UniFi deployment did not start within 120 seconds. Check: sudo docker logs ${database_container}; sudo docker logs ${new_controller}"
+}
+
+configure_routes() {
+    local network_id
+    network_id=$(docker_cmd network inspect -f '{{.Id}}' "$legacy_network")
+    local bridge_name="br-${network_id:0:12}"
+    sudo ip route replace "$network_cidr" dev "$bridge_name" table lan_routable
+    sudo ip route replace "$network_cidr" dev "$bridge_name" table wan_routable
+    echo "Configured Firewalla routes through ${bridge_name}."
 }
 
 configure_firewalla_integration() {
@@ -203,11 +199,12 @@ main() {
 
     stop_old_container
     validate_ip_available
-    detach_legacy_network
+    prepare_legacy_network
     create_directories
     create_environment
     install_compose_files
     start_new_project
+    configure_routes
     configure_firewalla_integration
 
     echo

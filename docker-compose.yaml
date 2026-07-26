@@ -1,21 +1,11 @@
 version: "3.7"
 
-networks:
-  unifi_macvlan:
-    driver: macvlan
-    driver_opts:
-      parent: br0
-    ipam:
-      config:
-        - subnet: 172.16.1.0/24
-          gateway: 172.16.1.1
-
 services:
   unifi-db:
     image: docker.io/mongo:4.4
     container_name: unifi-db
     networks:
-      unifi_macvlan:
+      default:
         ipv4_address: 172.16.1.3
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?MONGO_ROOT_USER is required}
@@ -40,7 +30,7 @@ services:
     depends_on:
       - unifi-db
     networks:
-      unifi_macvlan:
+      default:
         ipv4_address: 172.16.1.2
     environment:
       PUID: ${PUID:-1000}
@@ -55,3 +45,10 @@ services:
     volumes:
       - /data/unifi-config:/config
     restart: unless-stopped
+
+networks:
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.16.1.0/24

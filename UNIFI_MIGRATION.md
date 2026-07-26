@@ -2,7 +2,7 @@
 
 This procedure migrates the Firewalla Gold+ UniFi deployment to an authenticated MongoDB-backed LinuxServer UniFi Network Application.
 
-The controller remains at `172.16.1.2`. MongoDB uses `172.16.1.3` on a macvlan network attached to `br0`.
+The controller remains at `172.16.1.2`. MongoDB uses `172.16.1.3` on a Docker bridge network routed by Firewalla. The Firewalla LAN can remain `10.10.0.0/24`.
 
 The initial controller image is pinned to UniFi `10.0.162` to match the supplied backup. MongoDB is pinned to `4.4`. LinuxServer documents that MongoDB versions newer than 4.4 require AVX on x86-64, while UniFi Network Application 8.1+ supports MongoDB 3.6 through 7.0.
 
@@ -17,7 +17,7 @@ The initial controller image is pinned to UniFi `10.0.162` to match the supplied
 2. Make a second copy of the backup outside this repository.
 3. Record the current UniFi administrator credentials.
 4. Confirm that `172.16.1.2` is the current controller address.
-5. Confirm that the Firewalla LAN bridge is `br0` and its gateway is `172.16.1.1`.
+5. Confirm that no other device uses `172.16.1.2`.
 6. Schedule a maintenance window. Existing routing should continue, but UniFi management will be temporarily unavailable.
 
 ## Run the migration
@@ -25,8 +25,6 @@ The initial controller image is pinned to UniFi `10.0.162` to match the supplied
 SSH to the Firewalla as `pi` and run the installer from the directory containing the updated repository files:
 
 ```bash
-ip link show br0
-ip -4 addr show br0
 ping -c 1 172.16.1.2
 sudo bash unifi_docker_install.sh
 ```
@@ -38,7 +36,7 @@ Normal installer mode:
 - Stops the old `unifi` container.
 - Does not remove the old container.
 - Preserves `/data/unifi`.
-- Detaches and removes the old overlapping `unifi_default` Docker network.
+- Detaches the old `unifi` container from the existing `unifi_default` Docker bridge network.
 - Starts MongoDB at `172.16.1.3`.
 - Starts UniFi at `172.16.1.2`.
 - Creates protected credentials at `/home/pi/.firewalla/run/docker/unifi/.env`.
@@ -95,7 +93,7 @@ If the new deployment fails before running `--remove-old`:
 
 ```bash
 sudo systemctl stop docker-compose@unifi
-sudo docker network create --driver bridge --subnet 172.16.1.0/24 unifi_default
+sudo docker rm -f unifi-network-application unifi-db 2>/dev/null || true
 sudo docker network connect --ip 172.16.1.2 unifi_default unifi
 legacy_id=$(sudo docker network inspect -f '{{.Id}}' unifi_default)
 sudo ip route add 172.16.1.0/24 dev "br-${legacy_id:0:12}" table lan_routable

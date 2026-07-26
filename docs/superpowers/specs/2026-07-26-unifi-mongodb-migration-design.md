@@ -6,7 +6,7 @@ Replace the deprecated single-container UniFi deployment with the LinuxServer Un
 
 ## Architecture
 
-The Compose project will create an external-facing macvlan network on `br0` using `172.16.1.0/24`. The controller will use `172.16.1.2`; MongoDB will use `172.16.1.3`. MongoDB will remain reachable only through the macvlan network and will not publish host ports.
+The Compose project will use a Docker bridge network named `unifi_default` using `172.16.1.0/24`. The controller will use `172.16.1.2`; MongoDB will use `172.16.1.3`. Firewalla policy routes will point the LAN and WAN routing tables to the Docker bridge.
 
 MongoDB 4.4 will initialize a root account and the UniFi application account through LinuxServer's documented init script. MongoDB 4.4 is selected because LinuxServer documents that newer MongoDB versions require AVX on x86-64, while UniFi Network Application 8.1+ supports MongoDB 3.6 through 7.0. The controller will use `MONGO_AUTHSOURCE=admin`, a persistent `/data/unifi-config` directory, and a persistent `/data/unifi-db` directory.
 
@@ -14,8 +14,8 @@ MongoDB 4.4 will initialize a root account and the UniFi application account thr
 
 The installer will:
 
-1. Validate it is running on the Firewalla host and that `br0` exists.
-2. Validate the requested LAN gateway/subnet and reject an occupied `172.16.1.2` address.
+1. Validate it is running on the Firewalla host and that the `pi` user exists.
+2. Reject an occupied `172.16.1.2` address.
 3. Stop the old `unifi` container and disable its restart policy, but retain the container, image, old Compose project, and `/data/unifi` directory.
 4. Create new directories without deleting old data.
 5. Install the checked-in Compose file and MongoDB init script into the Firewalla runtime directory.

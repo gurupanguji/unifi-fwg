@@ -2,7 +2,7 @@
 
 This project installs the LinuxServer UniFi Network Application with a separate authenticated MongoDB container on a Firewalla Gold-series device.
 
-The controller is assigned `172.16.1.2` and MongoDB is assigned `172.16.1.3` on a macvlan network attached to `br0`. The LAN gateway must be `172.16.1.1` and the `172.16.1.2` address must be unused during migration.
+The controller is assigned `172.16.1.2` and MongoDB is assigned `172.16.1.3` on a Docker bridge network. Firewalla routes `172.16.1.0/24` through that Docker bridge. The Firewalla LAN may use a different subnet, such as `10.10.0.0/24`.
 
 The controller manages UniFi devices, but it is not the Firewalla routing dataplane. Existing routing and firewall forwarding should continue while the controller is stopped. Management, adoption, statistics, and controller-based changes will be unavailable until the new controller is restored. The initial Compose file pins the controller image to `version-10.0.162` to match the supplied backup.
 
@@ -16,7 +16,7 @@ Do these checks while the existing controller is still running:
 2. Make a second copy of the backup outside this repository.
 3. Record the current controller administrator credentials.
 4. Confirm the current controller uses `172.16.1.2` and that no other device uses that address.
-5. Confirm that the Firewalla LAN bridge is `br0` and its address is `172.16.1.1`.
+5. Confirm that no other device uses `172.16.1.2`.
 6. Plan a maintenance window. UniFi devices should continue forwarding traffic, but controller management will be temporarily unavailable.
 
 Do not run the migration while changing Firewalla LAN/VLAN settings.
@@ -25,11 +25,9 @@ Do not run the migration while changing Firewalla LAN/VLAN settings.
 
 SSH to the Firewalla as `pi`. Run the following commands from the repository checkout, or download the matching scripts from the repository’s trusted branch.
 
-First check the network interface and address:
+Check that the controller address is not in use:
 
 ```bash
-ip link show br0
-ip -4 addr show br0
 ping -c 1 172.16.1.2
 ```
 
@@ -51,7 +49,7 @@ Normal mode does all of the following:
 - Starts `unifi-db` at `172.16.1.3`.
 - Starts `unifi-network-application` at `172.16.1.2`.
 
-Because the old Compose deployment already owns a Docker bridge network using `172.16.1.0/24`, normal migration also detaches the old `unifi` container from `unifi_default` and removes that old network object. It does not remove the old container, image, or `/data/unifi`. This network step is required so Docker can create the new macvlan network with the same LAN subnet.
+Because the old Compose deployment already owns a Docker bridge network using `172.16.1.0/24`, normal migration detaches the old `unifi` container from `unifi_default` and reuses that bridge network for the new containers. It does not remove the old container, image, network, or `/data/unifi`.
 
 The installer does not remove the old container or the old data in normal mode.
 
@@ -104,12 +102,12 @@ If the new deployment fails before you run `--remove-old`:
 
 ```bash
 sudo systemctl stop docker-compose@unifi
+sudo docker rm -f unifi-network-application unifi-db 2>/dev/null || true
 ```
 
-Then recreate the old bridge network, reconnect the retained container, restore the policy routes, and start it:
+Then reconnect the retained container, restore the policy routes, and start it:
 
 ```bash
-sudo docker network create --driver bridge --subnet 172.16.1.0/24 unifi_default
 sudo docker network connect --ip 172.16.1.2 unifi_default unifi
 legacy_id=$(sudo docker network inspect -f '{{.Id}}' unifi_default)
 sudo ip route add 172.16.1.0/24 dev "br-${legacy_id:0:12}" table lan_routable

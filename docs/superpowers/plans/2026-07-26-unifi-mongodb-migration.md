@@ -4,15 +4,15 @@
 
 **Goal:** Safely migrate the Firewalla UniFi deployment to an authenticated MongoDB-backed LinuxServer controller at `172.16.1.2`, retaining the old deployment until explicit cleanup.
 
-**Architecture:** Compose runs MongoDB at `172.16.1.3` and LinuxServer UniFi Network Application at `172.16.1.2` on a macvlan attached to `br0`. The installer writes a protected runtime `.env`, stops but does not remove the old `unifi` container, starts the new project, and validates the controller endpoint. A `--remove-old` mode removes the retained old container only after the new deployment is healthy.
+**Architecture:** Compose runs MongoDB at `172.16.1.3` and LinuxServer UniFi Network Application at `172.16.1.2` on the existing Docker bridge network `unifi_default`. The installer writes a protected runtime `.env`, detaches but does not remove the old `unifi` container, restores Firewalla routes to the bridge, starts the new project, and validates MongoDB health. A `--remove-old` mode removes the retained old container only after the new deployment is healthy.
 
-**Tech Stack:** Bash, Docker Compose, MongoDB 4.4, LinuxServer UniFi Network Application 10.0.162, macvlan networking, shell-based static tests.
+**Tech Stack:** Bash, Docker Compose, MongoDB 4.4, LinuxServer UniFi Network Application 10.0.162, Docker bridge networking, shell-based static tests.
 
 ## Global Constraints
 
 - Controller address must remain `172.16.1.2`.
 - MongoDB address must be `172.16.1.3`.
-- Parent interface must be `br0`.
+- Docker bridge subnet must be `172.16.1.0/24`.
 - Normal installation must stop the old container but not remove it or `/data/unifi`.
 - Old deployment cleanup requires the explicit `--remove-old` parameter and a healthy new controller.
 - The backup file must not be modified or deleted.
@@ -43,9 +43,9 @@ Expected: FAIL because the current Compose file lacks MongoDB initialization and
 - Modify: `docker-compose.yaml`
 - Create: `init-mongo.sh`
 
-- [ ] **Step 1: Add the macvlan network and services**
+- [ ] **Step 1: Add the bridge network and services**
 
-Define `unifi_macvlan` on parent `br0`, subnet `172.16.1.0/24`, gateway `172.16.1.1`, MongoDB at `172.16.1.3`, and the controller at `172.16.1.2`.
+Define the Docker `default` bridge network with subnet `172.16.1.0/24`, MongoDB at `172.16.1.3`, and the controller at `172.16.1.2`.
 
 - [ ] **Step 2: Add authenticated MongoDB initialization**
 
@@ -53,7 +53,7 @@ Mount `init-mongo.sh` read-only, set matching `MONGO_USER`, `MONGO_PASS`, `MONGO
 
 - [ ] **Step 3: Add the controller configuration**
 
-Use the LinuxServer image, persist `/data/unifi-config:/config`, set `PUID` and `PGID` from the generated runtime environment, and include the required controller ports in the Compose service definition where macvlan clients need them.
+Use the LinuxServer image, persist `/data/unifi-config:/config`, and set `PUID` and `PGID` from the generated runtime environment.
 
 - [ ] **Step 4: Run the safety test**
 
@@ -68,7 +68,7 @@ Expected: Compose-related assertions pass; installer and uninstaller assertions 
 
 - [ ] **Step 1: Add argument parsing and safety helpers**
 
-Support normal migration mode and `--remove-old`. Fail if `br0` is absent, if the configured LAN gateway is not `172.16.1.1`, or if `172.16.1.2` is already occupied by a non-UniFi device.
+Support normal migration mode and `--remove-old`. Fail if `172.16.1.2` is already occupied by a non-UniFi device.
 
 - [ ] **Step 2: Preserve and stop the old deployment**
 
@@ -84,7 +84,7 @@ Run the systemd Compose unit, wait for both container names, inspect MongoDB hea
 
 - [ ] **Step 5: Implement post-verification cleanup**
 
-When invoked as `--remove-old`, require the new controller and MongoDB containers to be running, then stop and remove only the old `unifi` container and old project network. Retain `/data/unifi` unless a separate explicit purge operation is requested.
+When invoked as `--remove-old`, require the new controller and MongoDB containers to be running, then stop and remove only the old `unifi` container. Retain the shared bridge network and `/data/unifi` unless a separate explicit purge operation is requested.
 
 - [ ] **Step 6: Run syntax and safety tests**
 
