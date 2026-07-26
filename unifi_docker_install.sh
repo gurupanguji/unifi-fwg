@@ -1,120 +1,217 @@
-#!/bin/bash 
-# v 1.7.1
+#!/usr/bin/env bash
+set -euo pipefail
 
-path1=/data/unifi
-if [ ! -d "$path1" ]; then
-        sudo mkdir $path1
-	sudo chown pi $path1
-	sudo chmod +rw $path1
- 	echo -e "\n✅ unifi directory created."
- else
- 	echo -e "\n✅ unifi directory exists."
+version="3.0"
+runtime_dir="/home/pi/.firewalla/run/docker/unifi"
+dns_file="/home/pi/.firewalla/config/dnsmasq_local/unifi"
+startup_file="/home/pi/.firewalla/config/post_main.d/start_unifi.sh"
+old_container="unifi"
+new_controller="unifi-network-application"
+database_container="unifi-db"
+legacy_network="unifi_default"
+old_data="/data/unifi"
+new_config="/data/unifi-config"
+new_database="/data/unifi-db"
+controller_ip="172.16.1.2"
+database_ip="172.16.1.3"
+network_cidr="172.16.1.0/24"
+
+remove_old=false
+if [[ "${1:-}" == "--remove-old" ]]; then
+    remove_old=true
+elif [[ $# -gt 0 ]]; then
+    echo "Usage: $0 [--remove-old]" >&2
+    exit 2
 fi
 
-path2=/home/pi/.firewalla/run/docker/unifi/
-if [ ! -d "$path2" ]; then
-        sudo mkdir $path2
-	sudo chown pi $path2
-	sudo chmod +rw $path2
-  	echo -e "\n✅ unifi run directory created."
- else
- 	echo -e "\n✅ unifi run directory exists."
-
-fi
-
-curl -s https://raw.githubusercontent.com/mbierman/unifi-installer/main/docker-compose.yaml > $path2/docker-compose.yaml
-sudo chown pi $path2/docker-compose.yaml
-sudo chmod +rw $path2/docker-compose.yaml
-echo -e "\n✅ unifi yaml created."
-cd $path2
-
-sudo systemctl start docker-compose@unifi
-
-sudo docker ps
-
-function ready () {
-echo -n "Starting docker (this can take ~ one minute)"
-while [ -z "$(sudo docker ps | grep unifi | grep -o Up)" ]
-do
-        echo -n "."
-        sleep 2s
-done
-
-echo -e "\n✅ unifi has started"
+die() {
+    echo "ERROR: $*" >&2
+    exit 1
 }
 
-ready
+docker_cmd() {
+    sudo docker "$@"
+}
 
-echo "configuring networks..."
-ID=$(sudo docker network ls | awk '$2 == "unifi_default" {print $1}')
+container_exists() {
+    docker_cmd container inspect "$1" >/dev/null 2>&1
+}
 
-if ! ip route show table lan_routable | grep -q '172.16.1.0'; then
-    sudo ip route add 172.16.1.0/24 dev br-$ID table lan_routable
-    else 
-    echo -e "LAN route is already in place.\n"
-fi
+container_running() {
+    [[ "$(docker_cmd inspect -f '{{.State.Running}}' "$1" 2>/dev/null || true)" == "true" ]]
+}
 
-if ! ip route show table wan_routable | grep -q '172.16.1.0'; then
-    sudo ip route add 172.16.1.0/24 dev br-$ID table wan_routable
-else 
-    echo -e "WAN route is already in place.\n"
-fi
+stop_old_container() {
+    if container_exists "$old_container"; then
+        echo "Stopping the existing UniFi container while retaining it for rollback..."
+        docker_cmd update --restart=no "$old_container" >/dev/null
+        if container_running "$old_container"; then
+            docker_cmd stop --time 60 "$old_container"
+        fi
+        echo "The old container and /data/unifi have been retained."
+    fi
+}
 
-echo -e "\n✅ Networks configured"
+prepare_legacy_network() {
+    if ! docker_cmd network inspect "$legacy_network" >/dev/null 2>&1; then
+        return 0
+    fi
 
-dns_settings=/home/pi/.firewalla/config/dnsmasq_local/unifi
-sudo touch $dns_settings
-sudo chown pi $dns_settings
-sudo chmod a+rw $dns_settings
-echo address=/unifi/172.16.1.2 > $dns_settings
-echo -e "\n✅ unifi network settings saved."
-sleep 10
-sudo systemctl restart firerouter_dns
-echo -e "\n✅ Network service restarted..."
-sleep 5
+    local attached
+    attached=$(docker_cmd network inspect -f '{{range .Containers}}{{.Name}} {{end}}' "$legacy_network" | xargs)
+    if [[ -n "$attached" && "$attached" != "$old_container" ]]; then
+        die "${legacy_network} has other attached containers (${attached}); refusing to alter it."
+    fi
 
-#Update 
-update=/home/pi/.firewalla/run/docker/updatedocker.sh
-touch $update
-sudo chown pi $update
-sudo chmod a+xrw $update
-curl -s https://gist.githubusercontent.com/mbierman/6cf22430ca0c2ddb699ac8780ef281ef/raw/b2790767203e4ee49a250f46047a07c6d7a8a79b/updatedocker.sh > $update
+    if container_exists "$old_container"; then
+        docker_cmd network disconnect -f "$legacy_network" "$old_container" >/dev/null 2>&1 || true
+    fi
+    echo "Detached the old ${legacy_network} network endpoint while retaining the network for the new bridge deployment."
+    echo "The old ${old_container} container remains retained for rollback."
+}
 
+validate_host() {
+    id pi >/dev/null 2>&1 || die "the Firewalla pi user was not found."
+}
 
-path3=/home/pi/.firewalla/config/post_main.d
-if [ ! -d "$path3" ]; then
-        sudo mkdir $path3
-	sudo chown pi $path3
-	sudo chmod +rw $path3
-fi
+validate_ip_available() {
+    if container_exists "$old_container" && container_running "$old_container"; then
+        die "the old UniFi container is still running; it must be stopped before checking ${controller_ip}."
+    fi
 
-echo -e  "#!/bin/bash
-        sudo systemctl start docker
-        sudo systemctl start docker-compose@unifi
-        sudo ipset create -! docker_lan_routable_net_set hash:net
-        sudo ipset add -! docker_lan_routable_net_set 172.16.1.0/24
-        sudo ipset create -! docker_wan_routable_net_set hash:net
-        sudo ipset add -! docker_wan_routable_net_set 172.16.1.0/24" >  $path3/start_unifi.sh
+    if ping -c 1 -W 1 "$controller_ip" >/dev/null 2>&1; then
+        die "${controller_ip} responds to ping; refusing to risk an IP conflict."
+    fi
+}
 
-[ -f /etc/update-motd.d/00-header ] && series=$(/etc/update-motd.d/00-header | grep "Welcome to" | sed -e "s|Welcome to ||g" -e "s|FIREWALLA ||g" -e "s|\s[0-9].*$||g") || series=""
+create_directories() {
+    sudo mkdir -p "$runtime_dir" "$new_config" "$new_database" "$(dirname "$dns_file")" "$(dirname "$startup_file")"
+    sudo chown -R "$(id -u pi):$(id -g pi)" "$runtime_dir" "$new_config" "$new_database"
+    sudo chmod 750 "$runtime_dir" "$new_config" "$new_database"
+}
 
-if [[ "$series" == *"gold-se"* ]] && ! grep -q "MASQUERADE" "$path3/start_unifi.sh"; then
-	echo "Adding Gold SE networking..."
-	echo -e "sudo iptables -t nat -A POSTROUTING -s 172.16.1.0/16 -o eth0 -j MASQUERADE" >>  $path3/start_unifi.sh
-fi
+create_environment() {
+    local env_file="$runtime_dir/.env"
+    if [[ ! -s "$env_file" ]]; then
+        local password
+        password=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+        sudo tee "$env_file" >/dev/null <<EOF
+PUID=$(id -u pi)
+PGID=$(id -g pi)
+TZ=America/Los_Angeles
+MONGO_ROOT_USER=unifi-root
+MONGO_ROOT_PASSWORD=$password
+MONGO_USER=unifi
+MONGO_PASSWORD=$password
+MONGO_DBNAME=unifi
+MONGO_AUTHSOURCE=admin
+EOF
+        sudo chown pi:pi "$env_file"
+        sudo chmod 600 "$env_file"
+        echo "Created a protected MongoDB credentials file at ${env_file}."
+    else
+        sudo chmod 600 "$env_file"
+        echo "Using the existing protected MongoDB credentials file."
+    fi
+}
 
-chmod a+x $path3/start_unifi.sh
-chown pi  $path3/start_unifi.sh
+install_compose_files() {
+    local source_base="${UNIFI_INSTALLER_SOURCE:-https://raw.githubusercontent.com/gurupanguji/unifi-fwg/main}"
+    local script_dir
+    script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)
+    if [[ -f "$script_dir/docker-compose.yaml" && -f "$script_dir/init-mongo.sh" ]]; then
+        sudo cp "$script_dir/docker-compose.yaml" "$runtime_dir/docker-compose.yaml"
+        sudo cp "$script_dir/init-mongo.sh" "$runtime_dir/init-mongo.sh"
+    else
+        sudo curl --fail --silent --show-error --location "$source_base/docker-compose.yaml" -o "$runtime_dir/docker-compose.yaml"
+        sudo curl --fail --silent --show-error --location "$source_base/init-mongo.sh" -o "$runtime_dir/init-mongo.sh"
+    fi
+    sudo chown pi:pi "$runtime_dir/docker-compose.yaml" "$runtime_dir/init-mongo.sh"
+    sudo chmod 640 "$runtime_dir/docker-compose.yaml" "$runtime_dir/init-mongo.sh"
+    grep -Eq 'image: docker\.io/mongo:4\.4([[:space:]]|$)' "$runtime_dir/docker-compose.yaml" || die "the downloaded Compose file is not the Gold+ compatible MongoDB 4.4 configuration."
+    grep -Eq 'image: lscr\.io/linuxserver/unifi-network-application:version-10\.0\.162([[:space:]]|$)' "$runtime_dir/docker-compose.yaml" || die "the downloaded Compose file is not pinned to the backup-compatible controller image."
+}
 
-echo -n "Restarting docker " && sudo docker start unifi
-while [ -z "$(sudo docker ps | grep unifi | grep Up)" ]
-do
-        echo -n "."
-        sleep 2s
-done
-echo -e "\nStarting the container, please wait....\n"
+start_new_project() {
+    echo "Starting MongoDB and the new UniFi controller..."
+    sudo systemctl start docker
+    sudo systemctl start docker-compose@unifi
 
-ready
+    local attempt
+    for attempt in $(seq 1 60); do
+        if container_running "$database_container" && container_running "$new_controller" && [[ "$(docker_cmd inspect -f '{{.State.Health.Status}}' "$database_container" 2>/dev/null || true)" == "healthy" ]]; then
+            echo "Both new containers are running and MongoDB is healthy."
+            return 0
+        fi
+        sleep 2
+    done
+    docker_cmd ps -a --filter "name=^/${database_container}$" --filter "name=^/${new_controller}$"
+    die "the new UniFi deployment did not start within 120 seconds. Check: sudo docker logs ${database_container}; sudo docker logs ${new_controller}"
+}
 
-echo -e "Done!\n\nYou can open https://172.16.1.2:8443 in your favorite browser and set up your UniFi Controller. \n\nNote it may not have a certificate so the browser may give you a security warning.\n\nAlso note the container may take a minute to be accessible as the web server starts. Give it a minute or two and refresh your browser.\n\n"
-echo -e "\n\n To update the unifi docker container in the future, run\n/home/pi/.firewalla/run/docker/updatedocker.sh unifi\n\n"
+configure_routes() {
+    local network_id
+    network_id=$(docker_cmd network inspect -f '{{.Id}}' "$legacy_network")
+    local bridge_name="br-${network_id:0:12}"
+    sudo ip route replace "$network_cidr" dev "$bridge_name" table lan_routable
+    sudo ip route replace "$network_cidr" dev "$bridge_name" table wan_routable
+    echo "Configured Firewalla routes through ${bridge_name}."
+}
+
+configure_firewalla_integration() {
+    sudo mkdir -p "$(dirname "$dns_file")" "$(dirname "$startup_file")"
+    printf 'address=/unifi/%s\n' "$controller_ip" | sudo tee "$dns_file" >/dev/null
+    sudo chown pi:pi "$dns_file"
+    sudo chmod 644 "$dns_file"
+
+    sudo tee "$startup_file" >/dev/null <<EOF
+#!/usr/bin/env bash
+sudo systemctl start docker
+sudo systemctl start docker-compose@unifi
+EOF
+    sudo chown pi:pi "$startup_file"
+    sudo chmod 755 "$startup_file"
+    sudo systemctl restart firerouter_dns
+}
+
+remove_old_after_verification() {
+    container_running "$database_container" || die "MongoDB is not running; refusing to remove the old controller."
+    container_running "$new_controller" || die "the new controller is not running; refusing to remove the old controller."
+
+    if container_exists "$old_container"; then
+        echo "Removing the retained old UniFi container after verification..."
+        docker_cmd update --restart=no "$old_container" >/dev/null || true
+        docker_cmd container rm "$old_container"
+    else
+        echo "The retained old UniFi container is already absent."
+    fi
+    echo "The old container was removed. /data/unifi was preserved."
+}
+
+main() {
+    echo "UniFi migration installer v${version}"
+    validate_host
+
+    if [[ "$remove_old" == true ]]; then
+        remove_old_after_verification
+        exit 0
+    fi
+
+    stop_old_container
+    validate_ip_available
+    prepare_legacy_network
+    create_directories
+    create_environment
+    install_compose_files
+    start_new_project
+    configure_routes
+    configure_firewalla_integration
+
+    echo
+    echo "Migration stage complete."
+    echo "Open https://${controller_ip}:8443 and restore your full UniFi backup."
+    echo "Do not run '$0 --remove-old' until the restored controller is verified."
+    echo "Rollback instructions are in README.md; recreate unifi_default and reconnect the retained container before starting it."
+}
+
+main "$@"
