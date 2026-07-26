@@ -1,52 +1,169 @@
-# Install UniFi Controller in Docker on Firewalla Gold Series Boxes
+# UniFi Network Application on Firewalla Gold+
 
-<hr>
-<p>Note, although this installer also works on Firewalla Purple, I have seen people have trouble running some docker images on Purple so I caution that this may be too taxing for Puprle and very likely Purple SE. To my knowledge, Firewalla hasn't made any official statement about this, just my recommendation.</p>
-<p>I can say with confidence this runs well on all Gold series Firewalla boxes.</p>
-<hr>
+This project installs the LinuxServer UniFi Network Application with a separate authenticated MongoDB container on a Firewalla Gold-series device.
 
-This is a script for installing the UniFi docker container on all Firewalla Gold series boxes (Gold, Gold SE, Gold Plus, Gold Pro). It is based on the [Firewalla tutorial](https://help.firewalla.com/hc/en-us/articles/360053441074-Guide-How-to-run-UniFi-Controller-on-the-Firewalla-Gold-or-Purple) and has been tested on 1.974 and above.
+The controller is assigned `172.16.1.2` and MongoDB is assigned `172.16.1.3` on a macvlan network attached to `br0`. The LAN gateway must be `172.16.1.1` and the `172.16.1.2` address must be unused during migration.
 
-To install:
-1. SSH into your Firewalla ([learn how](https://help.firewalla.com/hc/en-us/articles/115004397274-How-to-access-Firewalla-using-SSH-) if you don't know how already.)
+The controller manages UniFi devices, but it is not the Firewalla routing dataplane. Existing routing and firewall forwarding should continue while the controller is stopped. Management, adoption, statistics, and controller-based changes will be unavailable until the new controller is restored. The initial Compose file pins the controller image to `version-10.0.162` to match the supplied backup.
 
-2. Copy the line below and paste into the Firewalla shell and then hit enter.
+The Compose file uses MongoDB `4.4`, not MongoDB `7.0`. LinuxServer documents that MongoDB versions newer than 4.4 require AVX on x86-64; the Firewalla Gold Plus uses J4125-class hardware without AVX. LinuxServer also documents that UniFi Network Application 8.1+ supports MongoDB 3.6 through 7.0, so MongoDB 4.4 is within the supported range for the pinned UniFi 10.0.162 controller. Do not change the MongoDB tag without confirming CPU instruction support and UniFi compatibility.
 
-```
-curl -s -L -C- "https://raw.githubusercontent.com/mbierman/unifi-installer-for-Firewalla/main/unifi_docker_install.sh?$(date +%s)" | cat <(cat <(bash))
-```
+## Before migrating
 
-**Standard disclaimer:** I can not be responsible for any issues that may result. Nothing in the script should in any way, affect firewalla as a router or compromise security. Happy to answer questions though if I can. :)
+Do these checks while the existing controller is still running:
 
-# Updating docker
-From time to time unifi will update the Controller. After vetting it for a while, the owner of the container will update the image. This is a good thing. It means you get some confidence it will run when you update it. I wrote a script to do the updates. I watch when the container is updated and then run the script. You could do this via a cron job (e.g. once a week run the update and if there isn't one it will just exit) but I don't tend to do that since if it goes poorly my controller could be down. 
+1. Confirm that the full UniFi backup exists on the Firewalla or your computer. The example backup is `network_backup_26.07.2026_14-51_v10.0.162.unf`.
+2. Make a second copy of the backup outside this repository.
+3. Record the current controller administrator credentials.
+4. Confirm the current controller uses `172.16.1.2` and that no other device uses that address.
+5. Confirm that the Firewalla LAN bridge is `br0` and its address is `172.16.1.1`.
+6. Plan a maintenance window. UniFi devices should continue forwarding traffic, but controller management will be temporarily unavailable.
 
-To update the unifi docker container in the future, go to:
-```
-/home/pi/.firewalla/run/docker
-```
-and run
-```
-./updatedocker.sh unifi
-```
+Do not run the migration while changing Firewalla LAN/VLAN settings.
 
-# Uninstalling
-This [uninstaller script](https://raw.githubusercontent.com/mbierman/unifi-installer-for-Firewalla/main/unifi-uninstall.sh) will remove the unifi docker and ALL related data. If you want to start from square one, you can use this. But be warned, I mean square one. It is currently set to remove all the docker data. I may make it more forgiving in the future, but if things aren't working and you need to start over, this should get you there.
+## Migration procedure
 
-## Using an uninsall script
+SSH to the Firewalla as `pi`. Run the following commands from the repository checkout, or download the matching scripts from the repository’s trusted branch.
 
-1. ssh to your firewalla. User is always `pi` and the password comes from the Firewalla app. 
-1. Run
-```
-curl -s -L "https://raw.githubusercontent.com/mbierman/unifi-installer-for-Firewalla/main/unifi-uninstall.sh?$(date +%s)" | bash
+First check the network interface and address:
+
+```bash
+ip link show br0
+ip -4 addr show br0
+ping -c 1 172.16.1.2
 ```
 
-You should now be back to a clean slate and ready to re-install if you choose do do so.
+The ping should fail or show only the existing UniFi controller before migration. If another device answers, stop and resolve the IP conflict.
 
-There are lots of UniFi communities on [Reddit](https://www.reddit.com/r/Ubiquiti/) and [Facebook](https://www.facebook.com/groups/586080611853291). If you have UniFi questions, please check there. 
+Run the installer in its normal, stop-only mode:
 
-# Video
+```bash
+sudo bash unifi_docker_install.sh
+```
 
-A video by Ethernet Blueprint showing how this works.
+Normal mode does all of the following:
 
-[![Video](https://img.youtube.com/vi/yMyHo1YpdKI/hqdefault.jpg)](https://www.youtube.com/watch?v=yMyHo1YpdKI)
+- Stops the old `unifi` container.
+- Disables its restart policy.
+- Retains the old container, old image, old Compose files, and `/data/unifi`.
+- Creates `/data/unifi-config` and `/data/unifi-db`.
+- Creates protected MongoDB credentials in `/home/pi/.firewalla/run/docker/unifi/.env`.
+- Starts `unifi-db` at `172.16.1.3`.
+- Starts `unifi-network-application` at `172.16.1.2`.
+
+Because the old Compose deployment already owns a Docker bridge network using `172.16.1.0/24`, normal migration also detaches the old `unifi` container from `unifi_default` and removes that old network object. It does not remove the old container, image, or `/data/unifi`. This network step is required so Docker can create the new macvlan network with the same LAN subnet.
+
+The installer does not remove the old container or the old data in normal mode.
+
+Check the containers:
+
+```bash
+sudo docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Networks}}'
+sudo docker logs --tail=100 unifi-db
+sudo docker logs --tail=100 unifi-network-application
+```
+
+Open the new controller:
+
+```text
+https://172.16.1.2:8443
+```
+
+Accept the browser warning for the default self-signed certificate. Use the first-run wizard and choose the option to restore an existing backup. Upload the full `.unf` backup, not a partial settings export.
+
+## Post-restore verification
+
+Before removing the old container, verify all of these items:
+
+1. The UniFi administrator can sign in.
+2. The expected sites and networks are present.
+3. All expected access points and switches appear.
+4. Devices show connected/adopted status.
+5. The controller’s inform host is `172.16.1.2` and override is enabled where required.
+6. The controller can reach and manage a test device.
+7. Client traffic, DHCP, DNS, and Internet access still work through Firewalla.
+8. The controller remains available after a Firewalla reboot if you choose to test one.
+
+The initial image is pinned to LinuxServer’s `version-10.0.162` tag to match the supplied backup. Do not upgrade the controller immediately before verifying the restore. After the restore is confirmed, update deliberately and keep a new backup before each upgrade.
+
+## Removing the old container after verification
+
+Only after completing the verification checklist, run:
+
+```bash
+sudo bash unifi_docker_install.sh --remove-old
+```
+
+This mode refuses to remove the old container unless both `unifi-db` and `unifi-network-application` are running. It removes the old `unifi` container but preserves `/data/unifi`.
+
+The old container is not removed by the normal installer.
+
+## Rollback before cleanup
+
+If the new deployment fails before you run `--remove-old`:
+
+```bash
+sudo systemctl stop docker-compose@unifi
+```
+
+Then recreate the old bridge network, reconnect the retained container, restore the policy routes, and start it:
+
+```bash
+sudo docker network create --driver bridge --subnet 172.16.1.0/24 unifi_default
+sudo docker network connect --ip 172.16.1.2 unifi_default unifi
+legacy_id=$(sudo docker network inspect -f '{{.Id}}' unifi_default)
+sudo ip route add 172.16.1.0/24 dev "br-${legacy_id:0:12}" table lan_routable
+sudo ip route add 172.16.1.0/24 dev "br-${legacy_id:0:12}" table wan_routable
+sudo docker start unifi
+sudo systemctl restart firerouter_dns
+```
+
+Then open `https://172.16.1.2:8443` and confirm the old controller is available. The old `/data/unifi` directory is retained for this rollback.
+
+If `172.16.1.2` is not reachable after starting the old container, inspect the old container and network:
+
+```bash
+sudo docker ps -a --filter name=^/unifi$
+sudo docker logs --tail=100 unifi
+sudo docker network ls
+```
+
+Do not delete the old data while troubleshooting.
+
+## Uninstalling
+
+Default uninstall removes the new and old containers and integration files but preserves all data directories:
+
+```bash
+sudo bash unifi-uninstall.sh
+```
+
+To permanently remove the containers and all UniFi data, including `/data/unifi`, use the explicit purge mode after confirming that the backup is stored elsewhere:
+
+```bash
+sudo bash unifi-uninstall.sh --purge
+```
+
+Purge mode has a countdown and cannot be undone.
+
+## Updating
+
+The LinuxServer image is updated by recreating the container. Before updating:
+
+1. Export a fresh full UniFi backup.
+2. Review the LinuxServer release notes and MongoDB compatibility.
+3. Stop automatic updates.
+4. Pull and recreate only after confirming the chosen application and MongoDB versions are compatible.
+5. Verify the controller and devices after the update.
+
+MongoDB major versions must not be upgraded by changing the image tag against an existing database directory. The Compose file intentionally uses MongoDB `4.4`, not `latest`, because of Gold+ CPU compatibility.
+
+## Local validation
+
+From the repository checkout:
+
+```bash
+bash -n unifi_docker_install.sh unifi-uninstall.sh init-mongo.sh
+bash tests/test_unifi_migration.sh
+git diff --check
+```
