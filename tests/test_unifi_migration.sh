@@ -37,6 +37,8 @@ assert_contains "$compose_file" 'driver: bridge' 'Compose uses a Docker bridge n
 assert_not_contains "$compose_file" 'driver: macvlan' 'Compose does not require macvlan'
 assert_contains "$compose_file" 'MONGO_AUTHSOURCE' 'controller declares Mongo auth source'
 assert_contains "$compose_file" 'init-mongo\.sh' 'MongoDB mounts its initialization script'
+assert_contains "$compose_file" 'mongo --quiet' 'MongoDB 4.4 health check uses the legacy mongo shell'
+assert_not_contains "$compose_file" 'mongosh --quiet' 'MongoDB 4.4 health check does not require mongosh'
 
 assert_contains "$installer" --remove-old 'installer has explicit old-container cleanup mode'
 assert_contains "$installer" 'update --restart=no' 'installer disables old restart policy'

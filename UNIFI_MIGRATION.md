@@ -88,6 +88,15 @@ sudo docker logs --tail=100 unifi-db
 sudo docker logs --tail=100 unifi-network-application
 ```
 
+If `unifi-db` remains in `health: starting` or the installer times out, check the health details:
+
+```bash
+sudo docker inspect --format '{{json .State.Health}}' unifi-db
+sudo docker exec unifi-db sh -c 'command -v mongo; command -v mongosh || true'
+```
+
+MongoDB 4.4 must report a `mongo` executable. The Compose health check uses that legacy shell.
+
 ## Restore the UniFi backup
 
 From a LAN computer, open:
