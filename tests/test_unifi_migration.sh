@@ -5,6 +5,7 @@ repo_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 compose_file="$repo_dir/docker-compose.yaml"
 installer="$repo_dir/unifi_docker_install.sh"
 uninstaller="$repo_dir/unifi-uninstall.sh"
+startup_hook="$repo_dir/start_unifi.sh"
 
 failures=0
 assert_contains() {
@@ -48,10 +49,18 @@ assert_contains "$installer" 'network disconnect' 'installer detaches the old ov
 assert_contains "$installer" 'unifi_default' 'installer identifies the old network'
 assert_contains "$installer" 'lan_routable' 'installer restores the Firewalla LAN route'
 assert_contains "$installer" 'wan_routable' 'installer restores the Firewalla WAN route'
+assert_contains "$installer" 'network_id=\$\(sudo docker network inspect -f' 'boot hook discovers the Compose network after reboot'
+assert_contains "$installer" 'for attempt in \$\(seq 1 30\)' 'boot hook retries Docker network discovery'
+assert_contains "$installer" 'sudo ip route replace "\$network_cidr" dev "\$bridge_name" table lan_routable' 'boot hook restores the LAN policy route'
+assert_contains "$installer" 'sudo ip route replace "\$network_cidr" dev "\$bridge_name" table wan_routable' 'boot hook restores the WAN policy route'
 assert_not_contains "$installer" 'br0 does not exist' 'installer does not require br0'
 assert_not_contains "$installer" 'docker system prune' 'installer does not broadly prune Docker'
 assert_not_contains "$installer" 'rm -rf /data/unifi' 'installer does not delete old data'
 assert_not_contains "$installer" 'network_backup' 'installer does not manipulate the backup file'
+
+assert_contains "$startup_hook" 'docker-compose@unifi' 'startup hook starts the UniFi Compose service'
+assert_contains "$startup_hook" 'docker network inspect' 'startup hook discovers the Compose network'
+assert_contains "$startup_hook" 'ip route replace' 'startup hook restores policy routes'
 
 assert_contains "$uninstaller" --purge 'uninstaller has explicit purge mode'
 assert_not_contains "$uninstaller" 'docker system prune' 'uninstaller does not broadly prune Docker'

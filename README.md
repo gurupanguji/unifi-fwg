@@ -91,6 +91,15 @@ Before removing the old container, verify all of these items:
 7. Client traffic, DHCP, DNS, and Internet access still work through Firewalla.
 8. The controller remains available after a Firewalla reboot if you choose to test one.
 
+The installer also creates `/home/pi/.firewalla/config/post_main.d/start_unifi.sh`. On boot, that hook starts Docker and Compose, waits for the `unifi_default` bridge to become available, and restores the `172.16.1.0/24` route in both Firewalla policy tables. The route restoration is required because Docker bridge routes are not retained in `lan_routable` and `wan_routable` across a Firewalla reboot.
+
+To inspect the routes after a reboot:
+
+```bash
+sudo ip route show table lan_routable | grep 172.16.1
+sudo ip route show table wan_routable | grep 172.16.1
+```
+
 The image is pinned to LinuxServer’s `version-10.4.57` tag. Keep the controller pinned to an explicit version and create a fresh backup before each upgrade. The supplied `10.0.162` backup was restored and then upgraded to `10.4.57` successfully.
 
 ## Removing the old container after verification
