@@ -5,6 +5,7 @@ repo_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 compose_file="$repo_dir/docker-compose.yaml"
 installer="$repo_dir/unifi_docker_install.sh"
 uninstaller="$repo_dir/unifi-uninstall.sh"
+startup_hook="$repo_dir/start_unifi.sh"
 
 failures=0
 assert_contains() {
@@ -56,6 +57,10 @@ assert_not_contains "$installer" 'br0 does not exist' 'installer does not requir
 assert_not_contains "$installer" 'docker system prune' 'installer does not broadly prune Docker'
 assert_not_contains "$installer" 'rm -rf /data/unifi' 'installer does not delete old data'
 assert_not_contains "$installer" 'network_backup' 'installer does not manipulate the backup file'
+
+assert_contains "$startup_hook" 'docker-compose@unifi' 'startup hook starts the UniFi Compose service'
+assert_contains "$startup_hook" 'docker network inspect' 'startup hook discovers the Compose network'
+assert_contains "$startup_hook" 'ip route replace' 'startup hook restores policy routes'
 
 assert_contains "$uninstaller" --purge 'uninstaller has explicit purge mode'
 assert_not_contains "$uninstaller" 'docker system prune' 'uninstaller does not broadly prune Docker'
